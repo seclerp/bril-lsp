@@ -1,0 +1,28 @@
+name: Smoke
+
+on:
+  push:
+    branches:
+      - "**"
+
+concurrency:
+  group: smoke-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - name: Build bril-lsp
+        run: cargo build --locked -p bril-lsp
+      - name: Self-contained tests
+        run: cargo test --locked -p bril-frontend -p bril-lsp

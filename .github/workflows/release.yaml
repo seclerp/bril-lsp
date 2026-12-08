@@ -1,0 +1,164 @@
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version tag to release, e.g. v0.2.10"
+        required: true
+        type: string
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate inputs, fail fast on existing tag
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REF" != "refs/heads/main" ]]; then
+            echo "::error::Release must be dispatched from the main branch (got $GITHUB_REF)"
+            exit 1
+          fi
+          if [[ ! "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Version must have the form vMAJOR.MINOR.PATCH (e.g. v0.2.10); got '$VERSION'"
+            exit 1
+          fi
+          if git ls-remote --exit-code --tags origin "refs/tags/$VERSION" >/dev/null 2>&1; then
+            echo "::error::Tag $VERSION already exists; refusing to spend build minutes."
+            exit 1
+          fi
+
+  build:
+    needs: preflight
+    name: build (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-26
+            target: aarch64-apple-darwin
+          - os: macos-26
+            target: x86_64-apple-darwin
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-musl
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+      - name: Add Rust target
+        run: rustup target add ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+      - name: Build bril-lsp (release)
+        run: cargo build --release --locked -p bril-lsp --target ${{ matrix.target }}
+      - name: Stage asset and sha256 sidecar
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          bin="target/$TARGET/release/bril-lsp"
+          asset="bril-lsp-$TARGET"
+          if [[ "$TARGET" == x86_64-pc-windows-msvc ]]; then
+            bin="$bin.exe"
+            asset="$asset.exe"
+          fi
+          mkdir dist
+          cp "$bin" "dist/$asset"
+          (cd dist && sha256sum "$asset" > "$asset.sha256")
+          ls -la dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bril-lsp-${{ matrix.target }}
+          path: dist
+          if-no-files-found: error
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+      - name: Generate release notes
+        run: |
+          set -euo pipefail
+          prev_tag="$(git describe --tags --abbrev=0 --match 'v[0-9]*.[0-9]*.[0-9]*' ${{ github.sha }} || true)"
+          if [[ -n "$prev_tag" ]]; then
+            {
+              echo "Changes since \`$prev_tag\`:"
+              echo
+              git log --oneline "$prev_tag..${{ github.sha }}"
+            } > RELEASE_NOTES.md
+          else
+            echo "Initial release from this fork. Binaries built from commit ${{ github.sha }}." > RELEASE_NOTES.md
+          fi
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          pattern: bril-lsp-*
+          merge-multiple: true
+      - name: Stage license assets
+        run: |
+          set -euo pipefail
+          cp LICENSE dist/LICENSE-GPL-3.0
+          cp bril-frontend/LICENSE dist/LICENSE-MPL-2.0
+      - name: Verify all assets before publishing
+        run: |
+          set -euo pipefail
+          ls -la dist
+          for target in \
+            aarch64-apple-darwin \
+            x86_64-apple-darwin \
+            x86_64-unknown-linux-musl \
+            aarch64-unknown-linux-musl \
+            x86_64-pc-windows-msvc; do
+            asset="dist/bril-lsp-$target"
+            if [[ "$target" == x86_64-pc-windows-msvc ]]; then
+              asset="$asset.exe"
+            fi
+            [[ -f "$asset" ]] || { echo "::error::Missing $asset"; exit 1; }
+            [[ -f "$asset.sha256" ]] || { echo "::error::Missing $asset.sha256"; exit 1; }
+          done
+          for license in LICENSE-GPL-3.0 LICENSE-MPL-2.0; do
+            [[ -f "dist/$license" ]] || { echo "::error::Missing $license"; exit 1; }
+          done
+      - name: Create tag and release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          gh release create "$VERSION" \
+            --target "${{ github.sha }}" \
+            --title "bril-lsp $VERSION" \
+            --notes-file RELEASE_NOTES.md
+      - name: Upload release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: gh release upload "$VERSION" dist/* --clobber
