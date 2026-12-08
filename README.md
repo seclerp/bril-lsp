@@ -1,5 +1,18 @@
 # bril-lsp
 
+<!-- fork-block: begin -->
+This is a fork of [`ethanuppal/bril-lsp`](https://github.com/ethanuppal/bril-lsp), periodically
+synced with upstream. It exists to publish prebuilt `bril-lsp` binaries in
+[releases](https://github.com/seclerp/bril-lsp/releases) for the
+[`zed-bril`](https://github.com/seclerp/zed-bril) Zed extension.
+
+[![Smoke](https://github.com/seclerp/bril-lsp/actions/workflows/smoke.yaml/badge.svg)](https://github.com/seclerp/bril-lsp/actions/workflows/smoke.yaml)
+[![Release](https://github.com/seclerp/bril-lsp/actions/workflows/release.yaml/badge.svg)](https://github.com/seclerp/bril-lsp/actions/workflows/release.yaml)
+
+License: GPL-3.0 (`bril-frontend`: MPL-2.0). Release binaries are built from the tagged
+source in this repository.
+<!-- fork-block: end -->
+
 This monorepo contains:
 
 - [`bril-frontend`](./bril-frontend/): A library for parsing and type checking/inferring Bril
